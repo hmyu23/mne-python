@@ -112,12 +112,12 @@ def _get_psf_ctf(
     n_verts = sum(len(v) for v in vertno)
     src_type = _get_src_type(src, vertno)
     subject = src._subject
-    if vector and src_type == "surface":
+    if vector and src_type in ("surface", "mixed"):
         _validate_type(
             src_orig,
             (Forward, InverseOperator),
             "src",
-            extra="when creating a vector surface source estimate",
+            extra=f"when creating a vector {src_type} source estimate",
         )
         nn = src_orig["source_nn"]
     else:

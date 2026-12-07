@@ -10,7 +10,8 @@ Metrics can be computed for point-spread and cross-talk functions (PSFs/CTFs).
 
 import numpy as np
 
-from ..source_estimate import SourceEstimate
+from ..source_estimate import _get_src_type, _make_stc
+from ..source_space._source_space import _get_vertno
 from ..utils import _check_option, logger, verbose_static
 
 
@@ -67,7 +68,7 @@ def resolution_metrics(
 
     Returns
     -------
-    resolution_metric : instance of SourceEstimate
+    resolution_metric : SourceEstimate | VolSourceEstimate | MixedSourceEstimate
         The resolution metric.
 
     Notes
@@ -103,13 +104,17 @@ def resolution_metrics(
             resmat, src, function=function, metric=metric
         )
 
-    # get vertices from source space
-    vertno_lh = src[0]["vertno"]
-    vertno_rh = src[1]["vertno"]
-    vertno = [vertno_lh, vertno_rh]
-
-    # Convert array to source estimate
-    resolution_metric = SourceEstimate(resolution_metric, vertno, tmin=0.0, tstep=1.0)
+    # get vertices from source space and build appropriate SourceEstimate subclass
+    vertno = _get_vertno(src)
+    src_type = _get_src_type(src, vertno)
+    resolution_metric = _make_stc(
+        resolution_metric[:, np.newaxis],
+        vertno,
+        src_type=src_type,
+        tmin=0.0,
+        tstep=1.0,
+        subject=src._subject,
+    )
 
     return resolution_metric
 
@@ -203,6 +208,7 @@ def _spatial_extent(resmat, src, function, metric, threshold=0.5):
     width : array, shape (n_dipoles,)
         Spatial width metric per location.
     """
+    resmat = _rectify_resolution_matrix(resmat)
     locations = _get_src_locations(src)  # locs used in forw. and inv. operator
     locations = 100.0 * locations  # convert to cm (more common)
 
@@ -264,6 +270,7 @@ def _relative_amplitude(resmat, src, function, metric):
     relamp : array, shape (n_dipoles,)
         Relative amplitude metric per location.
     """
+    resmat = _rectify_resolution_matrix(resmat)
     # The code below will operate on columns, so transpose if you want CTFs
     if function == "ctf":
         resmat = resmat.T
@@ -287,17 +294,8 @@ def _relative_amplitude(resmat, src, function, metric):
 
 def _get_src_locations(src):
     """Get source positions from src object."""
-    # vertices used in forward and inverse operator
-    # for now let's just support surface source spaces
-    _check_option("source space kind", src.kind, ("surface",))
-    vertno_lh = src[0]["vertno"]
-    vertno_rh = src[1]["vertno"]
-
-    # locations corresponding to vertices for both hemispheres
-    locations_lh = src[0]["rr"][vertno_lh, :]
-    locations_rh = src[1]["rr"][vertno_rh, :]
-    locations = np.vstack([locations_lh, locations_rh])
-
+    _check_option("source space kind", src.kind, ("surface", "volume", "mixed"))
+    locations = np.vstack([s["rr"][s["vertno"], :] for s in src])
     return locations
 
 

@@ -152,3 +152,95 @@ def test_resolution_metrics_surface():
     r2 = _rectify_resolution_matrix(r1)
 
     assert_array_equal(r2, np.sqrt(2) * np.ones((4, 4)))
+
+
+def _make_dummy_src(kind):
+    """Build a minimal in-memory surface, volume, or mixed SourceSpaces."""
+    surf_lh = {
+        "type": "surf",
+        "id": 101,
+        "vertno": np.array([0, 2]),
+        "rr": np.array([[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.02, 0.0, 0.0]]),
+        "inuse": np.array([1, 0, 1]),
+        "nuse": 2,
+        "np": 3,
+        "subject_his_id": "sample",
+    }
+    surf_rh = {
+        "type": "surf",
+        "id": 102,
+        "vertno": np.array([1, 2]),
+        "rr": np.array([[0.05, 0.0, 0.0], [0.06, 0.0, 0.0], [0.07, 0.0, 0.0]]),
+        "inuse": np.array([0, 1, 1]),
+        "nuse": 2,
+        "np": 3,
+        "subject_his_id": "sample",
+    }
+    vol = {
+        "type": "vol",
+        "id": 103,
+        "vertno": np.array([0, 1]),
+        "rr": np.array([[0.02, 0.03, 0.0], [0.02, 0.05, 0.0]]),
+        "inuse": np.array([1, 1]),
+        "nuse": 2,
+        "np": 2,
+        "subject_his_id": "sample",
+    }
+    if kind == "surface":
+        return mne.SourceSpaces([surf_lh, surf_rh])
+    if kind == "volume":
+        return mne.SourceSpaces([vol])
+    assert kind == "mixed"
+    return mne.SourceSpaces([surf_lh, surf_rh, vol])
+
+
+@pytest.mark.parametrize(
+    "kind, expected_cls",
+    [
+        ("surface", mne.SourceEstimate),
+        ("volume", mne.VolSourceEstimate),
+        ("mixed", mne.MixedSourceEstimate),
+    ],
+)
+@pytest.mark.parametrize(
+    "metric", ("peak_err", "cog_err", "sd_ext", "maxrad_ext", "peak_amp", "sum_amp")
+)
+@pytest.mark.parametrize("function", ("psf", "ctf"))
+def test_resolution_metrics_src_kinds(kind, expected_cls, metric, function):
+    """Test resolution_metrics for surface, volume, and mixed source spaces."""
+    src = _make_dummy_src(kind)
+    n_verts = sum(len(s["vertno"]) for s in src)
+    resmat = np.eye(n_verts)
+
+    stc = resolution_metrics(resmat, src, function=function, metric=metric)
+    assert isinstance(stc, expected_cls)
+    assert stc.data.shape == (n_verts, 1)
+    assert stc.subject == "sample"
+    if metric in ("peak_err", "cog_err", "sd_ext", "maxrad_ext"):
+        assert_array_almost_equal(stc.data[:, 0], np.zeros(n_verts))
+    else:
+        assert_array_almost_equal(stc.data[:, 0], np.ones(n_verts))
+
+    # Non-square (3 * n_verts, n_verts) resolution matrix should rectify cleanly
+    resmat_3 = np.repeat(resmat, 3, axis=0)
+    stc_3 = resolution_metrics(resmat_3, src, function=function, metric=metric)
+    assert isinstance(stc_3, expected_cls)
+    assert stc_3.data.shape == (n_verts, 1)
+
+
+def test_resolution_metrics_mixed_leakage_distance():
+    """Verify Euclidean localization error across cortical and subcortical vertices."""
+    src = _make_dummy_src("mixed")
+    # 6 vertices total: 2 lh, 2 rh, 2 vol. Swap peaks of vertex 0 ([0,0,0]) and
+    # vertex 4 ([0.02, 0.03, 0] m) -> expected distance = sqrt(2^2 + 3^2) cm
+    resmat = np.eye(6)
+    resmat[:, 0] = 0.0
+    resmat[4, 0] = 1.0
+    stc_ple = resolution_metrics(resmat, src, function="psf", metric="peak_err")
+    assert isinstance(stc_ple, mne.MixedSourceEstimate)
+    assert_array_almost_equal(stc_ple.data[0, 0], np.hypot(2.0, 3.0))
+    assert_array_almost_equal(stc_ple.data[1:, 0], np.zeros(5))
+
+    # Vector PSF on mixed SourceSpaces requires Forward or InverseOperator for normals
+    with pytest.raises(TypeError, match="vector mixed"):
+        mne.minimum_norm.get_point_spread(np.eye(18), src, [0, 4], vector=True)
